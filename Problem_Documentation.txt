@@ -1,0 +1,105 @@
+Problem Documentation
+
+Author: Andreea Denisa Petrisor 
+
+I. Code review and SOLID Principles
+
+SOLID is a set of 5 design principles for writing clean, maintainable code. 
+S = Single Responsibility = Each class should have only one sole purpose, and not be filled with excessive functionality.  
+O = Open/Closed = Classes should be open to extension, but closed to modification. 
+L = Liskov Substitution = Every subclass or derived class should be substitutable to their base or parent class. 
+I = Interface Segregation = Interfaces should not force classes to implement what they can't do. Large interfaces should be divided into smaller ones. 
+D = Dependency Inversion = Components should depend on abstractions, not on concretions. 
+
+Violations of the SOLID Principles in the Code: 
+1. Violation 1 - Single Responsibility Principle 
+    - in the file Controllers/ItemController.cs, the methods "GetAll()" and "GetById()"
+    - the principle is violated because the controller is doing three things at once: handling the HTTP request (what it should do), 
+    calculating business statistics (Average, Count - this should be business logic), and writing logs directly. 
+    - this class should only care about routing, not about how logging works, or how the average is calculated 
+    - fix: we should create an ItemService class and move the logic for calculating statistics and filtering into this service
+    - the controller should just call the service and return the result
+
+2. Violation 2 - Single Responsibility Principle
+    - in the file Repositories/ItemRepository.cs, the class itself 
+    - it is violated because the repository is supposed to be a data access layer and its only job should be to store and retrieve data
+    - but, in some fields like: "protected readonly List<Item> _items = new();" and "protected int _nextId = 1;" we can see that it stores and manages ID generation logic. 
+    ID generation is a separate concern, that should be handled by the database (in a real system at least). By bundling it here, the code wrongly mixes data storage with 
+    ID assignment logic in the same class. 
+    - fix: remove "_nextId" from the repository. When the data comes from an external source, IDs will come from there anyway, so this field becomes useless. 
+
+3. Violation 3 - Open/Closed Principle 
+    - in the file Repositories/ItemRepository.cs, the class declaration 
+    - it violates the Open/Closed Principle as the repository uses "protected" fields and "virtual" methods. 
+    - making methods "virtual" and fileds "protected" signals that this class is designed to be inherited and overridden. But this is the wrong way to allow extension in a layered architecture. 
+    - we should better create a new class implementing the interface, not override an existing one 
+    - fix: make the class "sealed" (allowes for no inheritance), make the fields "private", and remove "virtual" 
+
+4. Violation 4 - Interface Segregation Principle 
+    - in the fil Interfaces/IItemReader.cs 
+    - the issue is that the interface is called IItemReader, which clearly suggests the read-only functionality/access. 
+    However, the project also has a "_nextId" field in the repository, hinting that write operations were anticipated. 
+    Moreover, this is a GradeBook  application, yet nothing is named after grades. The model is called "Item" and the interface "ItemReader" and that tells us nothing about the actual domain. 
+    - while the interface itself only has two methods, the naming violates the principle's spirit, that interfaces should be specific and meaningful. "IItemReader" could mean anything. 
+    - fix: rename everything to reflect the actual domain. The model "Item" should be "Grade". The interface "IItemReader" should be "IGradeRespository". 
+
+5. Violation 5 - Dependency Inversion Principle
+    - in the Program.cs file 
+    - the violation comes from "builder.Services.AddControllers();"
+    - the "ItemRepository" class is never registered in the dependency injection container. This means that if we try to run the project, it will crash immediately when the controller tries to 
+    receive an "IItemReader" via its constructor, because no implementation has been mapped to that interface. 
+    - the D Principle is violated because the abstraction "IItemReader" exists but is never connected to its implementation in the composition root. 
+    - fix: we can register the repository in Program.cs like this: 
+    builder.Services.AddControllers();
+    builder.Services.AddScoped<IItemReader, ItemRepository>();
+
+6. Violation 6 - Single Responsibility Principle
+    - the naming/ domain clarity of all classes is the problem (in the files "Item.cs", "IItemReader.cs", "ItemController", "ItemRepository.cs")
+    - the violation is because the domain is a "GradeBook", but the model is called "Item" with a property called "Value". This is maybe not that much related to the SOLID principles, but it is an 
+    obvious design clarity issue.  
+    - fix: rename all classes and files to reflect the domain correctly 
+    Item should be Grade
+    Item.Value should be Grade.Score
+    ItemController should be GradeController
+    ItemRepository should be GradeRepository 
+    IItemReader should be IGradeRepository 
+
+
+II. Framework Upgrade 
+
+To upgrade the project from .NET 8 to .NET 10, I only needed to change one line in the .csproj file: the <TargetFramework> value from net8.0 to net10.0.
+.NET 10 is the latest LTS (Long-Term Support) release, meaning it will receive support and security updates for 3 years, making it the better choice for 
+a production project compared to .NET 8 which is an older LTS cycle. In terms of improvements, .NET 10 brings performance gains in the runtime and HTTP stack, 
+better JSON serialization, improved LINQ performance, and smaller deployment sizes. 
+
+
+III. Service Layer 
+
+To introduce the Service Layer, I created 2 new files: IGradeService.cs (the interface)
+and GradeService.cs (the class, implementation), both in the Services/ folder. 
+The reason for having an interface alongside the class is to stay consistent with the 
+Dependency Inversion Principle. Moreover, the controller depends on IGradeService, not directly on GradeService. 
+This way, if we would eventually need to swap out the implementation, we wouldn't need to touch the controller at all. 
+
+Inside GradeService, I moved the business logic that was previously wrongly placed in the controller. 
+The main method added is GetTopPassingGradesAsync(int n), which filters grades using two conditions: the grade must be 
+active (IsActive == true) and it must be a passing score (>= 5). The value '5' is stored as a constant PassingScore, 
+rather than a simple number, because the name makes the intention clearer. I used ".Take(n)" to limit the results to 
+the first N that meet both criteria, where N comes from the user (from a query parameter in the URL). 
+
+In the controller, I added a new endpoint "GET /api/grade/passing?n=5" that accepts N as a query parameter and passes it
+down to the service. The controller does no filtering itself, it just validates that N is a positive number, calls the 
+service, and returns the result. 
+
+
+IV. Repository Refactoring 
+
+For the repository refactoring, I replaced the old in-memory List<Item> with a real HTTP call to the external endpoint 
+provided. The GradeRepository now receives an HttpClient through its constructor (injected by the DI container), 
+calls the gist URL, reads the response body as a string, and deserializes it into a list of Grade objects using System.Text.Json.
+
+I registered the HttpClient in Program.cs using AddHttpClient<GradeRepository>() instead of creating one manually with new HttpClient(). 
+The reason is that in .NET, creating HTTP instances manually can cause socket exhaustion problems. AddHttpClient handles connection pooling 
+correctly behind the scenes. 
+
+
